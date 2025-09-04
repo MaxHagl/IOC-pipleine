@@ -1,0 +1,12 @@
+
+---
+
+## 2) `LICENSE` (MIT)
+
+```text
+MIT License
+
+Copyright (c) 2025 <Your Name>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy...
+[full MIT text here — unchanged]

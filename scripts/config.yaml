@@ -1,0 +1,117 @@
+# ============================================================================
+# IOC triage configuration
+# This file controls filtering, scoring, ML, enrichment, labels, and outputs.
+# Place at: scripts/config.yaml (or pass --config <path>)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Filters applied during ingest/aggregation
+# ----------------------------------------------------------------------------
+filters:
+  # Drop events that target these destination ports (noise like your own infra, rev-proxies, etc.)
+  # Put integers here. Example includes common web/monitoring/admin ports—tune to your env.
+  exclude_dst_ports: [5601, 9200, 9300, 22, 443, 80]
+
+  # Drop events whose Suricata/Zeek alert signatures match this regex
+  # Good for suppressing benign protocol/stream warnings at *ingest* time.
+  # Example below ignores some chatty stream/tcp checksum noise. Adjust as needed.
+  exclude_signatures_regex: >
+    ^(?:
+      SURICATA\s+(?:STREAM|Applayer|TLS)\b|
+      ET\s+INFO\s+DNS\s+Query\b
+    )
+
+# ----------------------------------------------------------------------------
+# Reasons/explanations filter (post-processing only)
+# These signatures are *not removed* from data, but omitted from the "reason" text.
+# ----------------------------------------------------------------------------
+reasons:
+  exclude_signatures_regex: >
+    ^(?:
+      SURICATA\s+(?:STREAM|Applayer|TLS)\b|
+      ET\s+INFO\s+DNS\s+Query\b
+    )
+
+# ----------------------------------------------------------------------------
+# Rule-based scoring (uses *scaled* features)
+# Weights are linear multipliers on log-capped features.
+# ----------------------------------------------------------------------------
+score:
+  weights:
+    flows_per_min:       2.0
+    unique_dst_ports:    1.6
+    unique_src_ports:    1.3
+    alert_count:         0.8
+    max_severity:        0.6
+  thresholds:
+    block:        7.0   # score >= block  -> "block_candidate"
+    investigate:  3.5   # score >= this   -> "investigate"; else "observe"
+
+# ----------------------------------------------------------------------------
+# Unsupervised ML (anomaly detection)
+# If enabled, the script blends IsolationForest + (optional) LOF/OCSVM + (optional) PyOD
+# and then fuses ML with the rule score to produce `tier_combined`.
+# ----------------------------------------------------------------------------
+ml:
+  unsupervised:
+    enabled:         true         # set false to disable all ML
+    contamination:   0.10         # expected outlier fraction (0.01..0.30 typically)
+    strong_quantile: 0.97        # quantile used for "strong" ML cutoff (if unset, uses 1 - contamination/2)
+    ensemble:        true         # if true, use IF + LOF + OCSVM voting; else IF only
+    lof_neighbors:   35           # LOF neighborhood size
+    pyod_enabled:    true         # try HBOS+COPOD blend if pyod is installed
+
+# ----------------------------------------------------------------------------
+# Enrichment (optional). The script will try to import providers.Enricher.
+# If you don't use enrichment, leave enabled=true (harmless) or set enabled=false.
+# ----------------------------------------------------------------------------
+enrichment:
+  enabled: true
+  # Optionally point to MaxMind/DB-IP databases (or whatever your Enricher expects).
+  # Leave blank/null if not used.
+  geolite2_db: "data/GeoLite2-City.mmdb"
+  asn_db:      "data/GeoLite2-ASN.mmdb"
+
+  # Reverse DNS is often slow/noisy; keep disabled unless you need it.
+  enable_rdns: false
+  rdns_timeout_s: 1.0
+
+# ----------------------------------------------------------------------------
+# Analyst labels (optional)
+# If labels/labels.csv exists with columns: ip,label (label in {allow, investigate, block})
+# we can train a tiny logistic calibrator (if enough samples) to nudge tiers.
+# ----------------------------------------------------------------------------
+labels:
+  min_samples: 100                 # minimum labeled rows (allow + block) to train calibrator
+  calibrate_block_thresh: 0.90     # if calibrated P(block) >= this, force block_candidate
+  calibrate_investigate_thresh: 0.60  # if >= this (and currently observe), bump to investigate
+
+# ----------------------------------------------------------------------------
+# Aggregation of combined blocks to prefixes (/24 for IPv4, /48 for IPv6)
+# Produces outputs/blocklist_combined_prefix.tsv
+# ----------------------------------------------------------------------------
+aggregation:
+  prefix_enabled: true
+  ipv4_prefix_len: 24
+  ipv6_prefix_len: 48
+
+# ----------------------------------------------------------------------------
+# Notes:
+# - The script writes:
+#     - data/outputs/enriched.csv                          (per-IP features and tiers)
+#     - cases/<IP>.json                                    (casefiles)
+#     - outputs/blocklist.txt                              (rules-only)
+#     - outputs/blocklist_combined.tsv                     (fused rule+ML)
+#     - outputs/blocklist_combined_prefix.tsv              (prefix rollup, if enabled)
+# - Increase runtime logging with -v or -vv.
+# - Tune weights/thresholds first; then consider enabling ML if you want anomaly surfacing.
+# ----------------------------------------------------------------------------
+combine:
+  rule_blocks_stay_block: true
+  min_ml_conf_for_block: 0.80
+  max_ml_pvalue_for_block: 0.01
+
+
+reasons:
+  ml_reason_min_z: 0.7   # default in your code is 1.0
+  ml_reason_topk: 3
